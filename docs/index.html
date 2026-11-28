@@ -1,0 +1,438 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Halo Offline GRPO Kit</title>
+  <meta name="description" content="Offline simulator for group-relative advantages, the White Circle events chunker, and the two starter YAML files. Synthetic inputs only. Not a training score.">
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b0f14;
+      --card: #141b24;
+      --line: #2a3644;
+      --text: #e7eef6;
+      --muted: #93a4b8;
+      --accent: #7dd3c7;
+      --warn: #f0c674;
+      --bad: #f0a0a0;
+      --zero: #8fb4d6;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font: 16px/1.5 "IBM Plex Sans", "Segoe UI", sans-serif;
+    }
+    a { color: var(--accent); }
+    header, main { width: min(1080px, calc(100% - 32px)); margin: 0 auto; }
+    header { padding: 28px 0 8px; }
+    h1 { font-size: 1.7rem; font-weight: 650; margin: 0 0 8px; letter-spacing: 0; }
+    h2 { font-size: 1.15rem; margin: 0 0 8px; }
+    p { margin: 0 0 10px; }
+    .muted { color: var(--muted); }
+    .banner {
+      border: 1px solid #3d534c;
+      background: #12211e;
+      color: #d7f5ef;
+      padding: 10px 12px;
+      border-radius: 8px;
+      margin: 14px 0 18px;
+    }
+    nav { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 10px; }
+    section {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 16px;
+      margin: 14px 0;
+    }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; margin: 8px 0 12px; }
+    label { display: flex; flex-direction: column; gap: 4px; font-size: 0.82rem; color: var(--muted); }
+    input, button, select {
+      font: inherit;
+      color: var(--text);
+      background: #0e141c;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      padding: 6px 8px;
+    }
+    input { width: 7.2rem; }
+    button { cursor: pointer; }
+    button.active, button:hover { border-color: var(--accent); }
+    button.active { background: #16332f; }
+    table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+    th, td { text-align: right; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+    th:first-child, td:first-child { text-align: left; }
+    .bars { display: grid; gap: 6px; margin-top: 12px; }
+    .barline { display: grid; grid-template-columns: 2.2rem 1fr 6.5rem; gap: 8px; align-items: center; }
+    .track { height: 10px; background: #0e141c; border-radius: 99px; position: relative; }
+    .fill { position: absolute; top: 0; height: 10px; border-radius: 99px; background: var(--accent); }
+    .fill.neg { background: #d98b8b; }
+    pre {
+      overflow: auto;
+      background: #0e141c;
+      border-radius: 8px;
+      padding: 12px;
+      font: 0.86rem/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    .cards { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .card { border: 1px solid var(--line); border-radius: 10px; padding: 12px; background: #101820; }
+    .card.on { border-color: var(--accent); }
+    .card h3 { margin: 0 0 6px; font-size: 1rem; }
+    .card dl { display: grid; grid-template-columns: 9.5rem 1fr; gap: 4px 8px; margin: 8px 0 0; }
+    .card dt { color: var(--muted); }
+    .card dd { margin: 0; }
+    .flag { display: inline-block; padding: 2px 8px; border-radius: 99px; background: #1d2a24; color: var(--accent); font-size: 0.85rem; }
+    .flag.warn { background: #2c2616; color: var(--warn); }
+    .err { color: var(--bad); min-height: 1.4em; }
+    footer { color: var(--muted); padding: 8px 0 28px; }
+    @media (max-width: 800px) {
+      .cards { grid-template-columns: 1fr; }
+      input { width: 5.6rem; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <p class="muted">Alphonso Labs / halo-offline-grpo-kit</p>
+    <h1>Offline GRPO group viewer</h1>
+    <p>Static page for the group-mean formula, the White Circle <code>/api/events</code> request shape, and the two starter YAML files. Nothing on this page is a training run.</p>
+    <p class="banner">Offline simulator. The numbers below are synthetic inputs you type, or fixture shapes from the repo. They are not a training score and not a benchmark result. This page does not open a socket.</p>
+    <nav>
+      <a href="https://github.com/alphonshhhomenicmtu/halo-offline-grpo-kit">GitHub repo</a>
+      <a href="ARCHITECTURE.md">Architecture note</a>
+    </nav>
+  </header>
+  <main>
+    <section>
+      <h2>Group-relative advantages</h2>
+      <p class="muted">Same arithmetic as <code>group_relative_advantages</code> in <code>src/halo_grpo/offline_grpo.py</code>. Group size is 8. Omitted KL is a vector of zeros. The flat guard uses <code>1e-12</code>. This is the group mean, not Halo's quantile normalizer.</p>
+      <pre>adjusted_i = reward_i - kl_coef * kl_i
+mean       = sum(adjusted) / 8
+flat       = every |adjusted_i - mean| &lt;= 1e-12
+advantage  = 0                  if flat
+advantage  = adjusted_i - mean  otherwise</pre>
+      <div class="row" id="presets">
+        <button type="button" data-preset="alt">Alternating rewards</button>
+        <button type="button" data-preset="tied">Tied rewards</button>
+        <button type="button" data-preset="split">Split rewards</button>
+        <button type="button" data-preset="kl">Equal rewards, KL spread</button>
+      </div>
+      <div class="row">
+        <label>kl_coef
+          <input id="kl-coef" type="number" step="0.01" min="0" value="0.04">
+        </label>
+        <p class="muted">Shipped YAML value is 0.04. That constant is not a measured KL.</p>
+      </div>
+      <div id="inputs"></div>
+      <p class="err" id="math-error"></p>
+      <p>Guard: <span class="flag" id="zero-flag">zero_variance = false</span></p>
+      <p class="muted" id="mean-line"></p>
+      <table>
+        <thead>
+          <tr><th>i</th><th>reward</th><th>kl</th><th>adjusted</th><th>advantage</th></tr>
+        </thead>
+        <tbody id="math-body"></tbody>
+      </table>
+      <div class="bars" id="bars"></div>
+    </section>
+
+    <section>
+      <h2>White Circle /api/events chunker</h2>
+      <p class="muted">Schema only. <code>MAX_EVENTS_PER_REQUEST</code> is 50. <code>API_VERSION</code> is <code>2026-06-01</code>. One <code>external_session_id</code> is reused for every chunk of a completion. Live mode sends the bearer token as a constructor argument. This form does not send it and does not POST.</p>
+      <div class="row">
+        <label>Event count
+          <input id="event-count" type="number" min="0" max="400" step="1" value="120">
+        </label>
+        <label>Region
+          <select id="region">
+            <option value="us">us</option>
+            <option value="eu">eu</option>
+          </select>
+        </label>
+        <button type="button" id="new-session">New session id</button>
+      </div>
+      <p id="chunk-summary"></p>
+      <pre id="chunk-json"></pre>
+      <p class="muted">Policy events are assistant text and tool-call arguments at or after the prompt. Tool outputs are sent and are not policy events. <code>view</code> is <code>final</code> or <code>full</code>. <code>digest</code> is refused. An empty completion scores 0 in the client. That rule is not exercised with a fake score here.</p>
+    </section>
+
+    <section>
+      <h2>Starter configs</h2>
+      <p class="muted">Values are copied from the YAML files. Neither file stores a VRAM size or a measured loss. <code>save_strategy</code> is <code>"no"</code>. <code>environment_id</code> is the placeholder <code>your_environment_id</code>.</p>
+      <div class="row">
+        <button type="button" id="show-nvidia" class="active">RTX PRO 6000 file</button>
+        <button type="button" id="show-rocm">ROCm file</button>
+      </div>
+      <div class="cards">
+        <article class="card on" id="card-nvidia">
+          <h3>configs/qwen3_4b_single_gpu_grpo.yaml</h3>
+          <p>RTX PRO 6000, Blackwell compute capability 12.x. The file sets <code>device_class: rtx_pro_6000</code> and <code>attn_implementation: flash_attention_2</code>. FA4 is not selected. The schema still accepts <code>sdpa</code> on this device class if the FA2 wheel will not load.</p>
+          <dl>
+            <dt>Model</dt><dd>Qwen/Qwen3-4B-Instruct-2507</dd>
+            <dt>Attention</dt><dd>flash_attention_2</dd>
+            <dt>LoRA</dt><dd>r 16, alpha 32, dropout 0.05</dd>
+            <dt>Targets</dt><dd>q, k, v, o, gate, up, down projections</dd>
+            <dt>Batch</dt><dd>1, gradient accumulation 8, 8 generations</dd>
+            <dt>Lengths</dt><dd>prompt 2560, completion 4096</dd>
+            <dt>Steps</dt><dd>max_steps 10, lr 5.0e-6, constant</dd>
+            <dt>KL weight</dt><dd>0.04</dd>
+            <dt>Rewards</dt><dd>security and quality, both view full, region us, policy id placeholders</dd>
+          </dl>
+        </article>
+        <article class="card" id="card-rocm">
+          <h3>configs/qwen3_8b_rocm_sdpa.yaml</h3>
+          <p>ROCm starter. The file sets <code>device_class: rocm</code> and <code>attn_implementation: sdpa</code>. The string MI300X is not in the YAML. This card is the file you would point at an MI300X-class board. <code>flash_attention_2</code> fails validation on <code>rocm</code>. The file does not boot the NVIDIA Halo image.</p>
+          <dl>
+            <dt>Model</dt><dd>Qwen/Qwen3-8B</dd>
+            <dt>Attention</dt><dd>sdpa</dd>
+            <dt>LoRA</dt><dd>r 16, alpha 32, dropout 0.05</dd>
+            <dt>Targets</dt><dd>q, k, v, o, gate, up, down projections</dd>
+            <dt>Batch</dt><dd>1, gradient accumulation 8, 8 generations</dd>
+            <dt>Lengths</dt><dd>prompt 2048, completion 2048</dd>
+            <dt>Steps</dt><dd>max_steps 10, lr 5.0e-6, constant</dd>
+            <dt>KL weight</dt><dd>0.04</dd>
+            <dt>Rewards</dt><dd>security view full with a policy placeholder; quality view final with a checklist placeholder</dd>
+          </dl>
+        </article>
+      </div>
+    </section>
+  </main>
+  <footer>
+    <p>MIT. Mock grader mode in the Python kit never reads the environment and never opens a socket. Use the architecture note for the full request and retry rules.</p>
+  </footer>
+  <script>
+    const TOL = 1e-12;
+    const GROUP = 8;
+    const PRESETS = {
+      alt: { coef: 0.04, rewards: [1, 0, 1, 0, 1, 0, 1, 0], kl: [0, 0, 0, 0, 0, 0, 0, 0] },
+      tied: { coef: 0.04, rewards: [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5], kl: [0, 0, 0, 0, 0, 0, 0, 0] },
+      split: { coef: 0.04, rewards: [1, 1, 1, 1, 0, 0, 0, 0], kl: [0, 0, 0, 0, 0, 0, 0, 0] },
+      kl: { coef: 0.04, rewards: [1, 1, 1, 1, 1, 1, 1, 1], kl: [0, 1, 0, 1, 0, 1, 0, 1] }
+    };
+
+    const inputRoot = document.getElementById("inputs");
+    const rewardInputs = [];
+    const klInputs = [];
+
+    function addGrid(title, store) {
+      const wrap = document.createElement("div");
+      wrap.className = "row";
+      for (let i = 0; i < GROUP; i += 1) {
+        const label = document.createElement("label");
+        label.textContent = title + " " + i;
+        const input = document.createElement("input");
+        input.type = "number";
+        input.step = "0.01";
+        input.value = "0";
+        label.appendChild(input);
+        wrap.appendChild(label);
+        store.push(input);
+        input.addEventListener("input", renderMath);
+      }
+      inputRoot.appendChild(wrap);
+    }
+
+    addGrid("reward", rewardInputs);
+    addGrid("kl", klInputs);
+
+    function finite(raw, name) {
+      if (raw.trim() === "") {
+        return { error: name + " must be a finite number" };
+      }
+      const value = Number(raw);
+      if (!Number.isFinite(value)) {
+        return { error: name + " must be a finite number" };
+      }
+      return { value: value };
+    }
+
+    function groupRelative(rewards, kl, klCoef) {
+      const adjusted = rewards.map(function (reward, index) {
+        return reward - klCoef * kl[index];
+      });
+      const mean = adjusted.reduce(function (sum, value) { return sum + value; }, 0) / adjusted.length;
+      const zeroVariance = adjusted.every(function (value) {
+        return Math.abs(value - mean) <= TOL;
+      });
+      const advantages = zeroVariance
+        ? adjusted.map(function () { return 0; })
+        : adjusted.map(function (value) { return value - mean; });
+      return { adjusted: adjusted, mean: mean, zeroVariance: zeroVariance, advantages: advantages };
+    }
+
+    function fmt(value) {
+      if (Object.is(value, -0) || value === 0) return "0";
+      const text = value.toFixed(6);
+      return text.replace(/\.?0+$/, function (tail) { return tail.startsWith(".") ? "" : tail; }).replace(/(\.\d*?)0+$/, "$1");
+    }
+
+    function renderMath() {
+      const error = document.getElementById("math-error");
+      const coef = finite(document.getElementById("kl-coef").value, "kl_coef");
+      const rewards = [];
+      const kl = [];
+      let message = "";
+      if (coef.error) message = coef.error;
+      else if (coef.value < 0) message = "kl_coef must be >= 0";
+      for (let i = 0; i < GROUP && !message; i += 1) {
+        const reward = finite(rewardInputs[i].value, "reward");
+        const penalty = finite(klInputs[i].value, "kl");
+        if (reward.error) message = reward.error;
+        else if (penalty.error) message = penalty.error;
+        else if (penalty.value < 0) message = "kl values must be >= 0";
+        else {
+          rewards.push(reward.value);
+          kl.push(penalty.value);
+        }
+      }
+      error.textContent = message;
+      const body = document.getElementById("math-body");
+      const bars = document.getElementById("bars");
+      body.textContent = "";
+      bars.textContent = "";
+      if (message) {
+        document.getElementById("zero-flag").textContent = "zero_variance = n/a";
+        document.getElementById("mean-line").textContent = "";
+        return;
+      }
+      const stats = groupRelative(rewards, kl, coef.value);
+      const flag = document.getElementById("zero-flag");
+      flag.textContent = "zero_variance = " + String(stats.zeroVariance);
+      flag.className = stats.zeroVariance ? "flag warn" : "flag";
+      const advantageSum = stats.advantages.reduce(function (sum, value) { return sum + value; }, 0);
+      document.getElementById("mean-line").textContent =
+        "mean adjusted = " + fmt(stats.mean) + "    sum of advantages = " + fmt(advantageSum);
+      let peak = 0;
+      stats.advantages.forEach(function (value) { peak = Math.max(peak, Math.abs(value)); });
+      stats.advantages.forEach(function (value, index) {
+        const row = document.createElement("tr");
+        [index, rewards[index], kl[index], stats.adjusted[index], value].forEach(function (cell, cellIndex) {
+          const td = document.createElement("td");
+          td.textContent = cellIndex === 0 ? String(cell) : fmt(cell);
+          row.appendChild(td);
+        });
+        body.appendChild(row);
+        const line = document.createElement("div");
+        line.className = "barline";
+        const name = document.createElement("span");
+        name.textContent = String(index);
+        const track = document.createElement("div");
+        track.className = "track";
+        const fill = document.createElement("div");
+        fill.className = value < 0 ? "fill neg" : "fill";
+        const width = peak === 0 ? 0 : (Math.abs(value) / peak) * 50;
+        fill.style.width = width + "%";
+        fill.style.left = value < 0 ? (50 - width) + "%" : "50%";
+        track.appendChild(fill);
+        const num = document.createElement("span");
+        num.textContent = fmt(value);
+        line.appendChild(name);
+        line.appendChild(track);
+        line.appendChild(num);
+        bars.appendChild(line);
+      });
+    }
+
+    function applyPreset(name) {
+      const preset = PRESETS[name];
+      document.getElementById("kl-coef").value = String(preset.coef);
+      preset.rewards.forEach(function (value, index) { rewardInputs[index].value = String(value); });
+      preset.kl.forEach(function (value, index) { klInputs[index].value = String(value); });
+      document.querySelectorAll("#presets button").forEach(function (button) {
+        button.classList.toggle("active", button.dataset.preset === name);
+      });
+      renderMath();
+    }
+
+    document.getElementById("presets").addEventListener("click", function (event) {
+      const preset = event.target.dataset && event.target.dataset.preset;
+      if (preset) applyPreset(preset);
+    });
+    document.getElementById("kl-coef").addEventListener("input", renderMath);
+
+    let sessionId = "";
+    function freshSession() {
+      const bytes = new Uint8Array(16);
+      if (window.crypto && window.crypto.getRandomValues) {
+        window.crypto.getRandomValues(bytes);
+      } else {
+        for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+      }
+      sessionId = Array.from(bytes).map(function (b) { return b.toString(16).padStart(2, "0"); }).join("");
+    }
+
+    function renderChunks() {
+      const countRaw = document.getElementById("event-count").value.trim();
+      const count = Number(countRaw);
+      const region = document.getElementById("region").value;
+      const host = region === "eu" ? "https://eu.whitecircle.com" : "https://us.whitecircle.com";
+      const summary = document.getElementById("chunk-summary");
+      const out = document.getElementById("chunk-json");
+      if (!Number.isInteger(count) || count < 0 || count > 400) {
+        summary.textContent = "Event count must be an integer from 0 to 400.";
+        out.textContent = "";
+        return;
+      }
+      const chunks = [];
+      for (let start = 0; start < count; start += 50) {
+        chunks.push({ start: start, end: Math.min(start + 50, count) });
+      }
+      summary.textContent = count + " events, " + chunks.length + " POST" + (chunks.length === 1 ? "" : "s")
+        + " to " + host + "/api/events, one session id.";
+      const sample = chunks[0] || { start: 0, end: 0 };
+      const sampleEvents = [];
+      for (let id = sample.start; id < Math.min(sample.start + 2, sample.end); id += 1) {
+        sampleEvents.push({
+          event_id: "e" + id,
+          type: "message",
+          role: "assistant",
+          content: "<synthetic text " + id + ">"
+        });
+      }
+      const shown = {
+        note: "Shape of the request. Not sent. Remaining events in a chunk follow the same object shape.",
+        method: "POST",
+        url: host + "/api/events",
+        headers: {
+          "whitecircle-version": "2026-06-01",
+          "Content-Type": "application/json",
+          "Accept": "application/json",
+          "Authorization": "Bearer <constructor argument, omitted here>"
+        },
+        chunks: chunks.map(function (chunk) {
+          return { start: chunk.start, end_exclusive: chunk.end, size: chunk.end - chunk.start };
+        }),
+        body: {
+          environment_id: "your_environment_id",
+          external_session_id: sessionId,
+          events: sampleEvents
+        }
+      };
+      out.textContent = JSON.stringify(shown, null, 2);
+    }
+
+    document.getElementById("event-count").addEventListener("input", renderChunks);
+    document.getElementById("region").addEventListener("change", renderChunks);
+    document.getElementById("new-session").addEventListener("click", function () {
+      freshSession();
+      renderChunks();
+    });
+
+    function showCard(which) {
+      document.getElementById("card-nvidia").classList.toggle("on", which === "nvidia");
+      document.getElementById("card-rocm").classList.toggle("on", which === "rocm");
+      document.getElementById("show-nvidia").classList.toggle("active", which === "nvidia");
+      document.getElementById("show-rocm").classList.toggle("active", which === "rocm");
+    }
+    document.getElementById("show-nvidia").addEventListener("click", function () { showCard("nvidia"); });
+    document.getElementById("show-rocm").addEventListener("click", function () { showCard("rocm"); });
+
+    freshSession();
+    applyPreset("alt");
+    renderChunks();
+  </script>
+</body>
+</html>
