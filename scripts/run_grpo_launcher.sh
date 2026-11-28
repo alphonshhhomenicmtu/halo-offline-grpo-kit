@@ -20,6 +20,9 @@ CUDA Blackwell 96GB uses configs/qwen3_4b_single_gpu_grpo.yaml (flash_attention_
 AMD MI300X 192GB uses configs/qwen3_8b_rocm_sdpa.yaml (sdpa).
 ROCm checkpoints stay on /mnt/workspace/halo-grpo. Other backends use ./runs/halo-grpo.
 This script never pip-installs flash-attn on ROCm and never replaces a ROCm torch with CUDA wheels.
+
+offline-score runs scripts/dry_run_pipeline.py. It does not call the events API.
+Interpreter order: PYTHON_BIN if set, then .venv/bin/python, then python3.12, then python3.
 EOF
 }
 
@@ -167,6 +170,29 @@ printf 'live_grader=%s\n' "$LIVE_LABEL"
 printf 'cuda_torch_wheels=%s\n' "$CUDA_WHEELS"
 printf 'flash_attn_install=%s\n' "$FLASH_INSTALL"
 
+# Prefer an explicit interpreter, then the repo venv. System python3 on this
+# laptop is 3.9 and rejects zip(..., strict=True).
+resolve_python() {
+  if [[ -n "${PYTHON_BIN:-}" ]]; then
+    return 0
+  fi
+  if [[ -x "$ROOT/.venv/bin/python" ]]; then
+    PYTHON_BIN="$ROOT/.venv/bin/python"
+    return 0
+  fi
+  if command -v python3.12 >/dev/null 2>&1; then
+    PYTHON_BIN="$(command -v python3.12)"
+    return 0
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    PYTHON_BIN="$(command -v python3)"
+    return 0
+  fi
+  echo "no Python interpreter: set PYTHON_BIN, or install python3.12" >&2
+  exit 2
+}
+
 if [[ "$MODE" == "offline-score" ]]; then
-  python3 "$ROOT/scripts/dry_run_pipeline.py"
+  resolve_python
+  "$PYTHON_BIN" "$ROOT/scripts/dry_run_pipeline.py"
 fi

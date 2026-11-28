@@ -16,15 +16,19 @@ Mock mode never reads the environment and never opens a socket. Live mode takes 
 ## Layout
 
 ```
+docs/ARCHITECTURE.md              module map and the events request path
 src/halo_grpo/grader_client.py    events client, mock mode, score parser
 src/halo_grpo/offline_grpo.py     JSONL loader and group-mean advantages
 src/halo_grpo/config_schema.py    YAML checks and the attention selector
 configs/qwen3_4b_single_gpu_grpo.yaml
 configs/qwen3_8b_rocm_sdpa.yaml
 examples/synthetic_trajectories.jsonl
-scripts/dry_run_pipeline.py
+scripts/dry_run_pipeline.py       local fixture report, no network
+scripts/run_grpo_launcher.sh      hardware plan and offline-score
 tests/
 ```
+
+The request path and the advantage formula are drawn in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Score rules
 
@@ -73,15 +77,33 @@ The 8B file targets `Qwen/Qwen3-8B` with `sdpa`. Published Halo images are NVIDI
 
 `environment_id` stays `your_environment_id` until you have a real dashboard id. The files ship policy id placeholders, not a live policy set.
 
+## Launcher
+
+`scripts/run_grpo_launcher.sh` prints a hardware plan. It does not install wheels, does not start Halo, and does not call the events API.
+
+```bash
+scripts/run_grpo_launcher.sh
+scripts/run_grpo_launcher.sh --backend cuda --mode offline-score
+scripts/run_grpo_launcher.sh --backend rocm --mode prep-rocm
+```
+
+`--mode` is `dry-run` (default), `offline-score`, `prep-rocm`, or `train-blackwell`. `--backend` is `auto`, `cuda`, or `rocm`. `--live-grader` only checks that `WHITE_CIRCLE_API_KEY` is set. The value is never printed.
+
+`offline-score` runs `scripts/dry_run_pipeline.py`. The interpreter is `$PYTHON_BIN` when that variable is set, otherwise `./.venv/bin/python`, then `python3.12`, then `python3`. A system Python 3.9 is skipped when the venv or `python3.12` is present, because 3.9 rejects `zip(..., strict=True)`.
+
+`train-blackwell` on a ROCm backend exits 4. It does not replace a ROCm torch and it does not install flash-attn. Lines from this script are a plan, not a training score.
+
 ## Dry run
 
 ```bash
 python3 -m pip install -e ".[dev]"
-python3 scripts/dry_run_pipeline.py
-python3 -m pytest
+.venv/bin/python scripts/dry_run_pipeline.py
+.venv/bin/pytest -q
 ```
 
-The script prints `offline dry-run only` and one line per fixture group. Read those lines as a schema check. Then point a trainer you trust at your own JSONL, with your own key kept outside the repo.
+The dry-run script prints `offline dry-run only` and one line per fixture group. Those lines are fixture arithmetic and a local hash stub. They are not training scores and not benchmark results.
+
+On Python 3.12.14, `.venv/bin/pytest -q` in this tree is 25 passed, 0 failed. The suite checks the schema, the score table, and the offline launcher. It does not record a training loss.
 
 ## License
 
