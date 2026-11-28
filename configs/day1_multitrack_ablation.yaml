@@ -1,0 +1,53 @@
+# Turnkey Day-1 Multi-Track GRPO & Ablation Config (White Circle Halo, Dec 2 Launch)
+# Zero secrets: pass WHITE_CIRCLE_API_KEY and ENVIRONMENT_ID via env vars at runtime.
+schema: halo-day1-ablation-v1
+launch_window:
+  start_utc: "2026-12-01T17:00:00Z"
+  end_utc: "2026-12-10T17:00:00Z"
+
+target_tracks:
+  - id: white-circle
+    name: "Best use of White Circle"
+    prize_usd: [5000, 3000, 1000]
+    base_model: "Qwen/Qwen3-8B"
+    scoring: "judged_plus_white_circle_api"
+  - id: huggingface-post-training
+    name: "Best Hugging Face post-training"
+    prize_usd: [5000, 3000, 1000]
+    base_model: "Qwen/Qwen3-4B-Instruct-2507"
+    scoring: "judged_plus_rerun"
+  - id: gemma-post-training
+    name: "Best Gemma post-training"
+    prize_usd: [5000, 3000, 1000]
+    base_model: "google/gemma-3-4b-it"
+    scoring: "judged_plus_rerun"
+
+hardware:
+  primary: "ModelScope AMD MI300X 192GB (ubuntu22.04-rocm7.2.3-py312-torch2.12.0-1.40.1)"
+  device_class: "rocm"
+  attn_implementation: "sdpa"
+  flash_attn_allowed: false
+
+dataset:
+  split_seed: 20261130
+  families: [schema, spend_cap, injection, two_policies, required_call, extra_field]
+  prompts_per_family: {train: 64, dev: 16, test: 16}
+  total_prompts: 384
+
+grpo:
+  num_generations: 8
+  kl_coef: 0.04
+  learning_rate: 5.0e-6
+  max_steps: 200
+  seed: 42
+  reward_weights: {security: 1.0, quality: 0.5, assert: 1.0, divisor: 2.5}
+
+ablation_arms:
+  - arm: A0_base_greedy
+    method: "zero-shot baseline (temperature=0, eval_seed=11)"
+  - arm: A1_assert_only_grpo
+    method: "offline GRPO with deterministic S_assert reward only"
+  - arm: A2_full_verifier_grpo
+    method: "offline GRPO with R = (1.0*S_security + 0.5*S_quality + 1.0*S_assert)/2.5, kl_coef=0.04"
+  - arm: A3_gemma_transfer_grpo
+    method: "same 6-family verifiable GRPO recipe transferred to google/gemma-3-4b-it"
