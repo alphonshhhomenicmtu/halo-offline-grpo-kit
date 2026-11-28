@@ -12,9 +12,10 @@ dependencies = ["pyyaml>=6.0.2"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8.2"]
+train = ["torch>=2.4", "numpy>=1.26"]
 
 [project.urls]
-Homepage = "https://github.com/alphonshhhomenicmtu/whitecircle-halo-grpo"
+Homepage = "https://github.com/alphonshhhomenicmtu/halo-offline-grpo-kit"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

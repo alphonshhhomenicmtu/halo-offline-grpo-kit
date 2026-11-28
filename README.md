@@ -17,15 +17,28 @@ Mock mode never reads the environment and never opens a socket. Live mode takes 
 
 ```
 docs/ARCHITECTURE.md              module map and the events request path
+docs/EXPERIMENT_PLAN.md           Nov 30 - Dec 10 dual-track training schedule
+docs/EVAL_PROTOCOL.md             held-out split pinning and paired bootstrap rules
+docs/WALKTHROUGH.md               end-to-end offline walkthrough
 src/halo_grpo/grader_client.py    events client, mock mode, score parser
 src/halo_grpo/offline_grpo.py     JSONL loader and group-mean advantages
 src/halo_grpo/config_schema.py    YAML checks and the attention selector
+src/halo_grpo/dataset_builder.py  stratified zero-leakage prompt & group builder
+src/halo_grpo/rollout_sampler.py  8-completion OpenAI/vLLM sampler with secret scrubbing
+src/halo_grpo/trajectory_recorder.py  canonical /api/events JSONL chunker & pre-save redactor
+src/halo_grpo/policy_verifier.py  deterministic 6-invariant safety & tool-use verifier
+src/halo_grpo/grpo_loss.py        pure-PyTorch clipped GRPO + Schulman k3 KL loss
+src/halo_grpo/lora_recipe.py      pure-PyTorch zero-Unsloth LoRA wrapper & PEFT exporter
+src/halo_grpo/train_loop.py       deterministic GRPO step & atomic SHA-256 checkpointer
+src/halo_grpo/eval_stats.py       unbiased pass@k & seeded paired bootstrap CI
+src/halo_grpo/hf_card_builder.py  HuggingFace model-card builder (refuses fake live badges)
 configs/qwen3_4b_single_gpu_grpo.yaml
 configs/qwen3_8b_rocm_sdpa.yaml
 examples/synthetic_trajectories.jsonl
 scripts/dry_run_pipeline.py       local fixture report, no network
+scripts/run_full_offline_drill.py end-to-end deterministic offline dry-run CLI
 scripts/run_grpo_launcher.sh      hardware plan and offline-score
-tests/
+tests/                            146 unit & integration tests
 ```
 
 The request path and the advantage formula are drawn in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
@@ -103,7 +116,7 @@ python3 -m pip install -e ".[dev]"
 
 The dry-run script prints `offline dry-run only` and one line per fixture group. Those lines are fixture arithmetic and a local hash stub. They are not training scores and not benchmark results.
 
-On Python 3.12.14, `.venv/bin/pytest -q` in this tree is 25 passed, 0 failed. The suite checks the schema, the score table, and the offline launcher. It does not record a training loss.
+On Python 3.12.14, `.venv/bin/pytest --override-ini addopts= -q` in this tree reports **146 passed, 0 failed**. The suite checks the schema, events client, trajectory scrubber, 6-invariant policy verifier, rollout sampler, pure-PyTorch clipped GRPO + Schulman k3 KL loss, zero-Unsloth LoRA adapter export/reload, atomic checkpointer, unbiased `pass@k` & paired bootstrap CI, model-card guardrails, and the deterministic offline drill CLI (`scripts/run_full_offline_drill.py`). It does not claim a live competition score.
 
 ## License
 
