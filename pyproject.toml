@@ -1,0 +1,25 @@
+[project]
+name = "halo-grpo"
+version = "0.1.0"
+description = "Clean-room offline GRPO starter for grouping completions and calling the White Circle events API."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "alphonshhhomenicmtu" }]
+keywords = ["grpo", "offline-rl", "whitecircle"]
+dependencies = ["pyyaml>=6.0.2"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.2"]
+
+[project.urls]
+Homepage = "https://github.com/alphonshhhomenicmtu/whitecircle-halo-grpo"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-q"
+
+[tool.setuptools.packages.find]
+where = ["src"]

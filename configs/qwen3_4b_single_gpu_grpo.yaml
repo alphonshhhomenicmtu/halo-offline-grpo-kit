@@ -1,0 +1,56 @@
+# Single-GPU offline GRPO starter for Qwen3-4B on RTX PRO 6000 / Blackwell cc 12.x.
+# Shipped attention is flash_attention_2. sdpa is the other legal choice on cc 12.x
+# if that wheel is missing. FA4 is not selected here.
+# No API keys. No measured scores. save_strategy stays "no" until you mean to keep a checkpoint.
+
+schema_version: 1
+method: offline_grpo
+dry_run_banner: true
+device_class: rtx_pro_6000
+runtime_note: "Starter hyperparameters, not a tuned or measured run. One NVIDIA GPU. Dataset rows must be 8-completion groups."
+model_name_or_path: Qwen/Qwen3-4B-Instruct-2507
+attn_implementation: flash_attention_2
+use_peft: true
+lora_r: 16
+lora_alpha: 32
+lora_dropout: 0.05
+lora_target_modules:
+  - q_proj
+  - k_proj
+  - v_proj
+  - o_proj
+  - gate_proj
+  - up_proj
+  - down_proj
+num_generations: 8
+kl_coef: 0.04
+learning_rate: 5.0e-6
+lr_scheduler_type: constant
+per_device_train_batch_size: 1
+gradient_accumulation_steps: 8
+max_prompt_length: 2560
+max_completion_length: 4096
+max_steps: 10
+save_strategy: "no"
+logging_steps: 1
+dataset: examples/synthetic_trajectories.jsonl
+environment_id: your_environment_id
+rewards:
+  - source: whitecircle
+    name: security
+    weight: 1.0
+    exponent: 1.0
+    view: full
+    region: us
+    environment_id: your_environment_id
+    policies:
+      - policy_security_placeholder
+  - source: whitecircle
+    name: quality
+    weight: 0.5
+    exponent: 1.0
+    view: full
+    region: us
+    environment_id: your_environment_id
+    policies:
+      - policy_quality_placeholder

@@ -1,0 +1,88 @@
+# halo-grpo
+
+Clean-room starter for offline GRPO groups and the White Circle events API.
+
+This repo does not vendor Halo. It does not launch a training job. The numbers it prints come from fixture arithmetic and a local hash stub. They are not training scores and not benchmark results.
+
+## What you can do with it
+
+- Build the `POST /api/events` body the public contract describes: version header `2026-06-01`, at most 50 events per call, one `external_session_id` reused across chunks.
+- Turn assistant text and tool-call arguments into a score in `[0, 1]`. Prompt text and tool outputs do not change that score. An empty completion scores 0, because a silent reply is not a pass.
+- Load JSONL groups of exactly 8 completions and turn rewards into group-mean advantages, with a zero-variance guard and a KL penalty weight.
+- Check two starter YAML files: Qwen3-4B on one NVIDIA GPU, and a Qwen3-8B ROCm file that selects `sdpa`.
+
+Mock mode never reads the environment and never opens a socket. Live mode takes the bearer token as a constructor argument. `repr` on the client does not include it. Do not commit a key.
+
+## Layout
+
+```
+src/halo_grpo/grader_client.py    events client, mock mode, score parser
+src/halo_grpo/offline_grpo.py     JSONL loader and group-mean advantages
+src/halo_grpo/config_schema.py    YAML checks and the attention selector
+configs/qwen3_4b_single_gpu_grpo.yaml
+configs/qwen3_8b_rocm_sdpa.yaml
+examples/synthetic_trajectories.jsonl
+scripts/dry_run_pipeline.py
+tests/
+```
+
+## Score rules
+
+The client posts only to `https://us.whitecircle.com/api/events` or `https://eu.whitecircle.com/api/events`.
+
+| Term lists | Score in [0, 1] |
+| --- | --- |
+| No policy list and no checklist | 1 when no policy-event verdict is flagged, else 0 |
+| `policies` | Share of those ids with no flagged verdict |
+| `checklist` | 1 minus the share of items flagged. The flagged bit flips at confidence 0.5 |
+
+A listed id the response never checked is an error, not a quiet zero. `on_error: neutral` returns an unscored zero so the caller can keep the other terms. The default `invalid` raises.
+
+Retries cover timeouts, connection errors, HTTP 408, 429, and 5xx. The wait is `Retry-After` when that header is numeric, capped at 60 seconds, otherwise `retry_wait * 2 ** attempt`. HTTP 400, 401, and 403 fail immediately. Default timeout is 30 seconds and the default retry count is 4.
+
+`view: final` sends the prompt plus the last assistant message. `view: full` sends every completion turn. `digest` is refused.
+
+Term contribution, when you want it, is `weight * score ** exponent` with exponent above 0.
+
+## Advantages
+
+For one row, `completions` and `rewards` both have length 8. Optional `kl` has length 8 and every value is `>= 0`.
+
+```
+adjusted_i = reward_i - kl_coef * kl_i
+advantage_i = 0                        if every adjusted value is equal
+advantage_i = adjusted_i - mean       otherwise
+```
+
+`kl_coef` is the penalty weight. The shipped configs set it to `0.04`, which is a starter constant, not a measured KL. A tied group is a real outcome: there is nothing to learn from, so the advantages are zeros.
+
+Halo's own offline trainer defaults to a different normalizer (quantile norm). This kit does not reimplement that, and it does not shell out to Halo.
+
+Every fixture row is marked `synthetic: true` and `dry_run_only: true`. The dry-run script refuses anything else.
+
+## Hardware files
+
+`attention_for_device` returns:
+
+- `flash_attention_2` for `rtx_pro_6000`, `blackwell_cc_12`, and `rtx_50`. Published Halo notes say FA4 does not run on compute capability 12.x. `sdpa` remains a legal edit if the FA2 wheel is missing; the schema accepts either value on those names.
+- `sdpa` for `rocm` and `amd`.
+
+The 4B file targets `Qwen/Qwen3-4B-Instruct-2507` on one GPU: LoRA rank 16, alpha 32, batch 1, 8 generations, `max_steps: 10`, `save_strategy: "no"`. Swap `attn_implementation` to `sdpa` only if FA2 will not load.
+
+The 8B file targets `Qwen/Qwen3-8B` with `sdpa`. Published Halo images are NVIDIA CUDA builds. This YAML does not boot those images on AMD. Use it as the LoRA and attention shape for a ROCm stack that can already load the Hub weights.
+
+`environment_id` stays `your_environment_id` until you have a real dashboard id. The files ship policy id placeholders, not a live policy set.
+
+## Dry run
+
+```bash
+python3 -m pip install -e ".[dev]"
+python3 scripts/dry_run_pipeline.py
+python3 -m pytest
+```
+
+The script prints `offline dry-run only` and one line per fixture group. Read those lines as a schema check. Then point a trainer you trust at your own JSONL, with your own key kept outside the repo.
+
+## License
+
+MIT. See `LICENSE`.

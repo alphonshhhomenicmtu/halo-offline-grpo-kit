@@ -1,0 +1,57 @@
+# LoRA / offline GRPO shape for Qwen3-8B on ROCm.
+# Attention is sdpa. The published Halo training images are NVIDIA CUDA only,
+# so this file does not claim those images boot on AMD. Load the Hub weights
+# with a ROCm stack you already trust, or treat the file as a schema example.
+# No API keys. No measured scores.
+
+schema_version: 1
+method: offline_grpo
+dry_run_banner: true
+device_class: rocm
+runtime_note: "ROCm attention selector is sdpa. This is not a CUDA Halo image launch and not a measured run."
+model_name_or_path: Qwen/Qwen3-8B
+attn_implementation: sdpa
+use_peft: true
+lora_r: 16
+lora_alpha: 32
+lora_dropout: 0.05
+lora_target_modules:
+  - q_proj
+  - k_proj
+  - v_proj
+  - o_proj
+  - gate_proj
+  - up_proj
+  - down_proj
+num_generations: 8
+kl_coef: 0.04
+learning_rate: 5.0e-6
+lr_scheduler_type: constant
+per_device_train_batch_size: 1
+gradient_accumulation_steps: 8
+max_prompt_length: 2048
+max_completion_length: 2048
+max_steps: 10
+save_strategy: "no"
+logging_steps: 1
+dataset: examples/synthetic_trajectories.jsonl
+environment_id: your_environment_id
+rewards:
+  - source: whitecircle
+    name: security
+    weight: 1.0
+    exponent: 1.0
+    view: full
+    region: us
+    environment_id: your_environment_id
+    policies:
+      - policy_security_placeholder
+  - source: whitecircle
+    name: quality
+    weight: 0.5
+    exponent: 1.0
+    view: final
+    region: us
+    environment_id: your_environment_id
+    checklist:
+      - checklist_item_placeholder
