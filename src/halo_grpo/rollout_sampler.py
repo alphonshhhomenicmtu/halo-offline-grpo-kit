@@ -223,6 +223,8 @@ class HttpChatProvider:
         base_delay_s: float = 0.25,
         max_delay_s: float = 8.0,
         timeout_s: float = 30.0,
+        enable_thinking: bool = False,
+        max_tokens: int | None = None,
     ) -> None:
         self.base_url = chat_completions_url(base_url)
         self.transport = transport
@@ -232,6 +234,12 @@ class HttpChatProvider:
         self.base_delay_s = base_delay_s
         self.max_delay_s = max_delay_s
         self.timeout_s = timeout_s
+        if not isinstance(enable_thinking, bool):
+            raise RolloutSamplerError("enable_thinking must be a boolean")
+        self.enable_thinking = enable_thinking
+        if max_tokens is not None and (isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens < 1):
+            raise RolloutSamplerError("max_tokens must be a positive integer when set")
+        self.max_tokens = max_tokens
         if max_retries < 0:
             raise RolloutSamplerError("max_retries must be >= 0")
         if base_delay_s < 0 or max_delay_s < 0:
@@ -259,7 +267,8 @@ class HttpChatProvider:
         seed: int,
         timeout_s: float | None = None,
     ) -> RawCompletion:
-        body = {
+        body: dict[str, Any] = {
+            "chat_template_kwargs": {"enable_thinking": self.enable_thinking},
             "logprobs": True,
             "messages": [dict(message) for message in messages],
             "model": model,
@@ -269,6 +278,8 @@ class HttpChatProvider:
             "top_logprobs": 0,
             "top_p": top_p,
         }
+        if self.max_tokens is not None:
+            body["max_tokens"] = self.max_tokens
         payload = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
         headers = {"Accept": "application/json", "Content-Type": "application/json"}
         if self._api_key:

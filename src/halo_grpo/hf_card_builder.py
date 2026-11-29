@@ -408,6 +408,8 @@ def _reward_section(config: Mapping[str, Any]) -> str:
             "- The term that enters the group is `weight * score ** exponent`. Score stays inside [0, 1].",
             f"- Offline GRPO groups are exactly {COMPLETIONS_PER_GROUP} completions.",
             "- `adjusted = reward - kl_coef * kl` using the config `kl_coef`. Advantage is the group mean of `adjusted`.",
+            "- Training runs pass `kl=None` at advantage time because `clipped_grpo_loss` already applies `kl_coef * k3` directly in the token loss (no KL double-counting).",
+            "- When `old_logprobs` are not re-tokenized from the sampler, importance ratio stays 1.0 (REINFORCE with group baseline + Schulman k3 KL).",
             "- A zero-spread group forces every advantage to 0. This starter does not use Halo's quantile normalization.",
             "- `kl_coef` in the config is a starter constant, not a measured KL.",
             "",

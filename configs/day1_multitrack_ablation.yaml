@@ -37,8 +37,12 @@ dataset:
 grpo:
   num_generations: 8
   kl_coef: 0.04
-  learning_rate: 5.0e-6
+  kl_placement: loss_only_schulman_k3
+  normalize_std: true
+  enable_thinking: false
+  learning_rate: 2.0e-5
   max_steps: 200
+  save_steps: 25
   seed: 42
   reward_weights: {security: 1.0, quality: 0.5, assert: 1.0, divisor: 2.5}
 

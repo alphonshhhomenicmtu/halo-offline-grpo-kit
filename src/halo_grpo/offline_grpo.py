@@ -15,6 +15,7 @@ module does not measure them.
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -37,6 +38,14 @@ class GroupAdvantages:
     advantages: tuple[float, ...]
     zero_variance: bool
 
+    @property
+    def effective_advantage_scale(self) -> float:
+        """Mean absolute advantage across the group (diagnostic for step size)."""
+
+        if not self.advantages:
+            return 0.0
+        return sum(abs(value) for value in self.advantages) / len(self.advantages)
+
 
 @dataclass(frozen=True)
 class OfflineGroup:
@@ -56,8 +65,16 @@ def group_relative_advantages(
     kl_coef: float = 0.0,
     *,
     group_size: int = COMPLETIONS_PER_GROUP,
+    normalize_std: bool = False,
+    std_eps: float = 1e-4,
+    loss_handles_kl: bool = False,
 ) -> GroupAdvantages:
-    """Center one group. ``kl_coef`` is the penalty weight on a non-negative KL term."""
+    """Center one group, with optional std normalization and KL double-count guard.
+
+    When ``loss_handles_kl`` is true (the standard setup with ``clipped_grpo_loss``
+    applying ``kl_coef * k3`` directly in the token loss), passing both non-None
+    ``kl`` and ``kl_coef > 0`` raises ``ValueError`` so KL is never double-counted.
+    """
 
     if group_size < 2:
         raise ValueError("group_size must be at least 2")
@@ -65,6 +82,12 @@ def group_relative_advantages(
         raise TrajectorySchemaError(f"expected {group_size} rewards, got {len(rewards)}")
     if kl_coef < 0:
         raise ValueError("kl_coef must be >= 0")
+    if std_eps <= 0:
+        raise ValueError("std_eps must be > 0")
+    if loss_handles_kl and kl is not None and kl_coef > 0.0:
+        raise ValueError(
+            "KL would be double-counted: pass kl=None (or kl_coef=0.0) when the GRPO loss already applies kl_coef * k3"
+        )
     reward_values = tuple(_finite_float(value, "reward") for value in rewards)
     if kl is None:
         kl_values = tuple(0.0 for _ in reward_values)
@@ -79,6 +102,10 @@ def group_relative_advantages(
     zero_variance = all(abs(value - mean) <= _ADVANTAGE_TOLERANCE for value in adjusted)
     if zero_variance:
         advantages = tuple(0.0 for _ in adjusted)
+    elif normalize_std:
+        variance = sum((value - mean) ** 2 for value in adjusted) / len(adjusted)
+        std = math.sqrt(variance)
+        advantages = tuple((value - mean) / (std + std_eps) for value in adjusted)
     else:
         advantages = tuple(value - mean for value in adjusted)
     return GroupAdvantages(

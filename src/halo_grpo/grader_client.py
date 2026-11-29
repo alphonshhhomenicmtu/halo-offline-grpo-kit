@@ -12,13 +12,16 @@ and returns a hash stub. Those numbers are not training scores.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
+import re
 import time
 import uuid
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -28,6 +31,8 @@ CHECKLIST_FLAG_CONFIDENCE = 0.5
 MAX_RETRY_AFTER_S = 60.0
 _ERROR_BODY_CHARS = 200
 _REGIONS = {"us": "https://us.whitecircle.com", "eu": "https://eu.whitecircle.com"}
+_CLOSED_THINK_RE = re.compile(r"<think>.*?</think>", re.IGNORECASE | re.DOTALL)
+_UNCLOSED_THINK_RE = re.compile(r"<think>.*\Z", re.IGNORECASE | re.DOTALL)
 
 Sleeper = Callable[[float], None]
 Clock = Callable[[], float]
@@ -133,17 +138,37 @@ def _call_arguments(call: Mapping[str, Any]) -> str:
     return json.dumps(arguments, sort_keys=True, separators=(",", ":"))
 
 
+def strip_thinking_blocks(text: str) -> tuple[str, bool]:
+    """Remove Qwen3 ``<think>...</think>`` blocks and report unclosed-tag truncation.
+
+    Returns ``(cleaned_text, truncated_thinking)``. Plain text without
+    ``<think>`` tags is returned unchanged with ``truncated_thinking=False``.
+    """
+
+    if "<think>" not in text.lower():
+        return text, False
+    cleaned = _CLOSED_THINK_RE.sub("", text)
+    truncated = bool(_UNCLOSED_THINK_RE.search(cleaned))
+    if truncated:
+        cleaned = _UNCLOSED_THINK_RE.sub("", cleaned)
+    return cleaned.strip(), truncated
+
+
 def build_events(
     prompt: Sequence[Mapping[str, Any]],
     completion: Sequence[Mapping[str, Any]],
     view: str = "final",
+    *,
+    strip_thinking: bool = True,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Turn a prompt plus a completion into API events.
 
     ``final`` sends the prompt and one assistant message, the last one in the
     completion. ``full`` sends every completion turn. ``digest`` is refused.
     Only assistant text and tool-call arguments at or after the prompt count
-    as policy events. Tool outputs do not.
+    as policy events. Tool outputs do not. When ``strip_thinking`` is true,
+    ``<think>...</think>`` blocks are removed from completion assistant text
+    before grading.
     """
 
     if view not in ("final", "full"):
@@ -159,6 +184,8 @@ def build_events(
     for index, message in enumerate(messages):
         role = str(message.get("role") or "")
         text = _content_text(message.get("content"))
+        if strip_thinking and role == "assistant" and index >= prompt_len and text:
+            text, _ = strip_thinking_blocks(text)
         items: list[dict[str, Any]] = []
         if role == "tool":
             if text:
@@ -383,6 +410,65 @@ class GraderClient:
         events, policy_ids = build_events(prompt, completion, self.view)
         seed = "\n".join(json.dumps(event, sort_keys=True) for event in events)
         return self.score_events(events, policy_ids, seed=seed)
+
+    def score_messages_batch(
+        self,
+        items: Sequence[tuple[Sequence[Mapping[str, Any]], Sequence[Mapping[str, Any]]]],
+    ) -> list[ScoreResult]:
+        """Score multiple ``(prompt, completion)`` pairs concurrently up to ``max_concurrency``.
+
+        Each completion gets its own ``external_session_id`` and preserves the
+        per-call retry/backoff policy. Results are returned in input order.
+        """
+
+        if not items:
+            return []
+        if len(items) == 1 or self.max_concurrency == 1:
+            return [self.score_messages(prompt, completion) for prompt, completion in items]
+        workers = min(self.max_concurrency, len(items))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [
+                pool.submit(self.score_messages, prompt, completion)
+                for prompt, completion in items
+            ]
+            return [future.result() for future in futures]
+
+    def score_group(
+        self,
+        prompt: Sequence[Mapping[str, Any]],
+        completions: Sequence[Sequence[Mapping[str, Any]]],
+    ) -> list[ScoreResult]:
+        """Score all completions for one shared prompt concurrently."""
+
+        return self.score_messages_batch([(prompt, completion) for completion in completions])
+
+    async def ascore_messages_batch(
+        self,
+        items: Sequence[tuple[Sequence[Mapping[str, Any]], Sequence[Mapping[str, Any]]]],
+    ) -> list[ScoreResult]:
+        """Asyncio wrapper that bounds concurrent ``score_messages`` calls to ``max_concurrency``."""
+
+        if not items:
+            return []
+        semaphore = asyncio.Semaphore(self.max_concurrency)
+
+        async def _one(
+            prompt: Sequence[Mapping[str, Any]],
+            completion: Sequence[Mapping[str, Any]],
+        ) -> ScoreResult:
+            async with semaphore:
+                return await asyncio.to_thread(self.score_messages, prompt, completion)
+
+        return list(await asyncio.gather(*(_one(prompt, completion) for prompt, completion in items)))
+
+    async def ascore_group(
+        self,
+        prompt: Sequence[Mapping[str, Any]],
+        completions: Sequence[Sequence[Mapping[str, Any]]],
+    ) -> list[ScoreResult]:
+        """Asyncio wrapper scoring one group of completions under ``max_concurrency``."""
+
+        return await self.ascore_messages_batch([(prompt, completion) for completion in completions])
 
     def score_events(
         self,

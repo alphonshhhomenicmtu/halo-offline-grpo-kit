@@ -7,9 +7,12 @@
 # src/halo_grpo/policy_verifier.py without importing torch, installing packages,
 # or creating /mnt/workspace directories.
 #
-# Cache and checkpoints stay under /mnt/workspace/halo-grpo/.
+# Cache and per-arm isolated checkpoints stay under /mnt/workspace/halo-grpo/.
 # This script never reads .env files or secret stores, never installs torch or
 # flash-attn, and refuses +cu or non-ROCm 7.2 / non-2.12 torch builds.
+#
+# For local CI / Mac CPU smoke testing ONLY, set HALO_ALLOW_CPU_SMOKE=1 with
+# --mode smoke and custom --output-dir / --checkpoint-dir paths.
 
 set -euo pipefail
 
@@ -30,8 +33,14 @@ FORCE_DRY=0
 CONFIG_PATH="${REPO_ROOT}/configs/qwen3_8b_rocm_sdpa.yaml"
 OUTPUT_DIR="${WORK_ROOT}/outputs"
 CHECKPOINT_DIR="${WORK_ROOT}/checkpoints"
+ARM="A2_full_verifier_grpo"
 SEED="42"
 MAX_STEPS="10"
+SAVE_STEPS="25"
+RESUME=0
+DATASET_PATH=""
+MODEL_BACKEND="auto"
+DTYPE="bf16"
 
 usage() {
   cat << 'EOF'
@@ -45,10 +54,16 @@ Options (order-independent):
   --mode MODE            dry-run | smoke | train (default: dry-run)
   --dry-run              Force dry-run mode (always wins over --mode)
   --config PATH          YAML config (default: configs/qwen3_8b_rocm_sdpa.yaml)
+  --arm NAME             Ablation arm id for isolated checkpoints (default: A2_full_verifier_grpo)
   --output-dir PATH      Output directory (default: /mnt/workspace/halo-grpo/outputs)
-  --checkpoint-dir PATH  Checkpoint directory (default: /mnt/workspace/halo-grpo/checkpoints)
+  --checkpoint-dir PATH  Base checkpoint directory; runner isolates <dir>/<arm>-<model>-seed<seed>
+  --dataset PATH         Optional halo-offline-grpo-v1 JSONL override
   --seed N               Random seed (default: 42)
   --max-steps N          Number of offline GRPO steps in train mode (default: 10)
+  --save-steps N         Checkpoint save interval in train mode (default: 25)
+  --resume               Opt-in resume from an existing matching arm checkpoint
+  --model-backend NAME   auto | hf | tiny (default: auto)
+  --dtype NAME           bf16 | fp32 (default: bf16)
   --python PATH          Python interpreter to use
   -h, --help             Show this help message
 EOF
@@ -87,6 +102,11 @@ while [[ $# -gt 0 ]]; do
       CONFIG_PATH="$2"
       shift 2
       ;;
+    --arm)
+      [[ $# -ge 2 ]] || die "--arm needs a name"
+      ARM="$2"
+      shift 2
+      ;;
     --output-dir)
       [[ $# -ge 2 ]] || die "--output-dir needs a path"
       OUTPUT_DIR="$2"
@@ -97,6 +117,11 @@ while [[ $# -gt 0 ]]; do
       CHECKPOINT_DIR="$2"
       shift 2
       ;;
+    --dataset)
+      [[ $# -ge 2 ]] || die "--dataset needs a path"
+      DATASET_PATH="$2"
+      shift 2
+      ;;
     --seed)
       [[ $# -ge 2 ]] || die "--seed needs an integer"
       SEED="$2"
@@ -105,6 +130,25 @@ while [[ $# -gt 0 ]]; do
     --max-steps)
       [[ $# -ge 2 ]] || die "--max-steps needs an integer"
       MAX_STEPS="$2"
+      shift 2
+      ;;
+    --save-steps)
+      [[ $# -ge 2 ]] || die "--save-steps needs an integer"
+      SAVE_STEPS="$2"
+      shift 2
+      ;;
+    --resume)
+      RESUME=1
+      shift
+      ;;
+    --model-backend)
+      [[ $# -ge 2 ]] || die "--model-backend needs auto|hf|tiny"
+      MODEL_BACKEND="$2"
+      shift 2
+      ;;
+    --dtype)
+      [[ $# -ge 2 ]] || die "--dtype needs bf16|fp32"
+      DTYPE="$2"
       shift 2
       ;;
     --python)
@@ -131,7 +175,17 @@ case "${MODE}" in
   *) die "unknown mode: ${MODE} (expected dry-run, smoke, or train)" ;;
 esac
 
-for int_val in "${SEED}" "${MAX_STEPS}"; do
+case "${MODEL_BACKEND}" in
+  auto|hf|tiny) ;;
+  *) die "unknown model-backend: ${MODEL_BACKEND} (expected auto, hf, or tiny)" ;;
+esac
+
+case "${DTYPE}" in
+  bf16|fp32) ;;
+  *) die "unknown dtype: ${DTYPE} (expected bf16 or fp32)" ;;
+esac
+
+for int_val in "${SEED}" "${MAX_STEPS}" "${SAVE_STEPS}"; do
   case "${int_val}" in
     ""|*[!0-9]*) die "integer flag received non-integer value: ${int_val}" ;;
   esac
@@ -139,10 +193,19 @@ done
 if [[ "${MAX_STEPS}" -lt 1 ]]; then
   die "--max-steps must be >= 1"
 fi
+if [[ "${SAVE_STEPS}" -lt 1 ]]; then
+  die "--save-steps must be >= 1"
+fi
+if [[ -z "${ARM}" ]]; then
+  die "--arm must be non-empty"
+fi
 
 check_no_secret_path "${CONFIG_PATH}"
 check_no_secret_path "${OUTPUT_DIR}"
 check_no_secret_path "${CHECKPOINT_DIR}"
+if [[ -n "${DATASET_PATH}" ]]; then
+  check_no_secret_path "${DATASET_PATH}"
+fi
 
 if [[ "${MODE}" == "dry-run" ]]; then
   cat << EOF
@@ -152,16 +215,20 @@ repo=${REPO_ROOT}
 work_root=${WORK_ROOT}
 python=${PY}
 config=${CONFIG_PATH}
+arm=${ARM}
 attn_implementation=sdpa
-modules=halo_grpo.grpo_loss,halo_grpo.lora_recipe,halo_grpo.train_loop,halo_grpo.policy_verifier
+modules=halo_grpo.grpo_loss,halo_grpo.lora_recipe,halo_grpo.train_loop,halo_grpo.policy_verifier,halo_grpo.hf_batching,halo_grpo.reward_composer,halo_grpo.runner
 output_dir=${OUTPUT_DIR}
 checkpoint_dir=${CHECKPOINT_DIR}
 hf_cache=${WORK_ROOT}/hf-cache
 torch_cache=${WORK_ROOT}/torch-cache
 seed=${SEED}
 max_steps=${MAX_STEPS}
+save_steps=${SAVE_STEPS}
+resume=${RESUME}
 rocm_gate=non-empty torch.version.hip, hip 7.2, torch 2.12, refuse +cu
-pip=missing runtime deps only via --no-deps --constraint
+dep_gate=transformers>=4.51.0, peft>=0.13.0, safetensors>=0.4.3, tokenizers>=0.21.0, huggingface_hub>=0.28.0
+pip=missing or outdated runtime deps only via --no-deps --constraint
 EOF
 
   export PYTHONPATH="${REPO_ROOT}/src${PYTHONPATH:+:${PYTHONPATH}}"
@@ -199,29 +266,45 @@ PY
   exit 0
 fi
 
-case "${WORK_ROOT}" in
-  /mnt/workspace/halo-grpo) ;;
-  *) die "work root escaped persistent /mnt/workspace directory: ${WORK_ROOT}" ;;
-esac
+CPU_SMOKE_BYPASS=0
+if [[ "${MODE}" == "smoke" && "${HALO_ALLOW_CPU_SMOKE:-0}" == "1" ]]; then
+  CPU_SMOKE_BYPASS=1
+fi
 
 export PYTHONHASHSEED="${SEED}"
 export PYTHONNOUSERSITE=1
 export PIP_DISABLE_PIP_VERSION_CHECK=1
-export HF_HOME="${WORK_ROOT}/hf-cache"
-export HUGGINGFACE_HUB_CACHE="${WORK_ROOT}/hf-cache"
-export TRANSFORMERS_CACHE="${WORK_ROOT}/hf-cache"
-export TORCH_HOME="${WORK_ROOT}/torch-cache"
 
-if [[ -z "${HIP_VISIBLE_DEVICES:-}" ]]; then
-  export HIP_VISIBLE_DEVICES=0
-fi
-if [[ -n "${CUDA_VISIBLE_DEVICES:-}" && "${CUDA_VISIBLE_DEVICES}" != "${HIP_VISIBLE_DEVICES}" ]]; then
-  die "HIP_VISIBLE_DEVICES and CUDA_VISIBLE_DEVICES disagree" 3
-fi
-export CUDA_VISIBLE_DEVICES="${HIP_VISIBLE_DEVICES}"
+if [[ "${CPU_SMOKE_BYPASS}" -eq 1 ]]; then
+  CACHE_ROOT="${OUTPUT_DIR}/.cache"
+  export HF_HOME="${CACHE_ROOT}/hf-cache"
+  export HUGGINGFACE_HUB_CACHE="${CACHE_ROOT}/hf-cache"
+  export TORCH_HOME="${CACHE_ROOT}/torch-cache"
+  mkdir -p "${HF_HOME}" "${TORCH_HOME}" "${CHECKPOINT_DIR}" "${OUTPUT_DIR}"
+  if [[ "${MODEL_BACKEND}" == "auto" ]]; then
+    MODEL_BACKEND="tiny"
+  fi
+  echo "cpu-smoke-bypass=enabled interpreter=${PY} backend=${MODEL_BACKEND}"
+else
+  case "${WORK_ROOT}" in
+    /mnt/workspace/halo-grpo) ;;
+    *) die "work root escaped persistent /mnt/workspace directory: ${WORK_ROOT}" ;;
+  esac
 
-echo "rocm-check interpreter=${PY}"
-"${PY}" - << 'PY'
+  export HF_HOME="${WORK_ROOT}/hf-cache"
+  export HUGGINGFACE_HUB_CACHE="${WORK_ROOT}/hf-cache"
+  export TORCH_HOME="${WORK_ROOT}/torch-cache"
+
+  if [[ -z "${HIP_VISIBLE_DEVICES:-}" ]]; then
+    export HIP_VISIBLE_DEVICES=0
+  fi
+  if [[ -n "${CUDA_VISIBLE_DEVICES:-}" && "${CUDA_VISIBLE_DEVICES}" != "${HIP_VISIBLE_DEVICES}" ]]; then
+    die "HIP_VISIBLE_DEVICES and CUDA_VISIBLE_DEVICES disagree" 3
+  fi
+  export CUDA_VISIBLE_DEVICES="${HIP_VISIBLE_DEVICES}"
+
+  echo "rocm-check interpreter=${PY}"
+  "${PY}" - << 'PY'
 import sys
 
 try:
@@ -260,9 +343,9 @@ if not version.startswith("2.12"):
     raise SystemExit(3)
 PY
 
-CONSTRAINT="$(mktemp "${TMPDIR:-/tmp}/rocm-halo-constraint.XXXXXX")"
-trap 'rm -f "${CONSTRAINT}"' EXIT
-"${PY}" - "${CONSTRAINT}" << 'PY'
+  CONSTRAINT="$(mktemp "${TMPDIR:-/tmp}/rocm-halo-constraint.XXXXXX")"
+  trap 'rm -f "${CONSTRAINT}"' EXIT
+  "${PY}" - "${CONSTRAINT}" << 'PY'
 import sys
 import torch
 
@@ -270,21 +353,50 @@ with open(sys.argv[1], "w", encoding="utf-8") as fh:
     fh.write(f"torch=={torch.__version__}\n")
 PY
 
-for mod_spec in \
-  "yaml:pyyaml>=6.0" \
-  "transformers:transformers>=4.45.0" \
-  "peft:peft>=0.12.0" \
-  "datasets:datasets>=2.20.0"
-do
-  mod="${mod_spec%%:*}"
-  pkg="${mod_spec#*:}"
-  if ! "${PY}" -c "import ${mod}" >/dev/null 2>&1; then
-    echo "installing missing ${pkg} with --no-deps --constraint"
-    "${PY}" -m pip install --no-deps --constraint "${CONSTRAINT}" "${pkg}"
-  fi
-done
+  # Version-aware dependency gate (Qwen3 requires transformers>=4.51; Gemma 3 requires >=4.50).
+  for dep_spec in \
+    "yaml:pyyaml:6.0.0:pyyaml>=6.0" \
+    "safetensors:safetensors:0.4.3:safetensors>=0.4.3" \
+    "tokenizers:tokenizers:0.21.0:tokenizers>=0.21.0" \
+    "huggingface_hub:huggingface-hub:0.28.0:huggingface-hub>=0.28.0" \
+    "transformers:transformers:4.51.0:transformers>=4.51.0" \
+    "peft:peft:0.13.0:peft>=0.13.0" \
+    "datasets:datasets:2.20.0:datasets>=2.20.0"
+  do
+    IFS=':' read -r mod dist min_ver pkg <<< "${dep_spec}"
+    if ! "${PY}" - "${mod}" "${dist}" "${min_ver}" << 'PY'
+import importlib
+import importlib.metadata as md
+import re
+import sys
 
-"${PY}" - << 'PY'
+mod_name, dist_name, min_ver = sys.argv[1], sys.argv[2], sys.argv[3]
+
+def _ver_tuple(text: str) -> tuple[int, ...]:
+    parts = [int(x) for x in re.findall(r"\d+", text)[:3]]
+    while len(parts) < 3:
+        parts.append(0)
+    return tuple(parts)
+
+try:
+    importlib.import_module(mod_name)
+    installed = md.version(dist_name)
+except Exception:
+    raise SystemExit(1)
+
+if _ver_tuple(installed) < _ver_tuple(min_ver):
+    raise SystemExit(1)
+PY
+    then
+      echo "installing missing/outdated ${pkg} with --no-deps --constraint"
+      "${PY}" -m pip install --no-deps --constraint "${CONSTRAINT}" "${pkg}"
+    fi
+  done
+
+  "${PY}" - << 'PY'
+import importlib
+import importlib.metadata as md
+import re
 import sys
 import torch
 
@@ -293,118 +405,55 @@ version = str(getattr(torch, "__version__", ""))
 if not torch.cuda.is_available() or not hip or ("+cu" in version.lower() and "rocm" not in version.lower()):
     sys.stderr.write("refusing: ROCm torch changed after dependency check\n")
     raise SystemExit(3)
+
+def _ver_tuple(text: str) -> tuple[int, ...]:
+    parts = [int(x) for x in re.findall(r"\d+", text)[:3]]
+    while len(parts) < 3:
+        parts.append(0)
+    return tuple(parts)
+
+required = [
+    ("transformers", "transformers", "4.51.0"),
+    ("peft", "peft", "0.13.0"),
+    ("safetensors", "safetensors", "0.4.3"),
+    ("tokenizers", "tokenizers", "0.21.0"),
+    ("huggingface_hub", "huggingface-hub", "0.28.0"),
+]
+for mod_name, dist_name, min_ver in required:
+    try:
+        importlib.import_module(mod_name)
+        installed = md.version(dist_name)
+    except Exception as exc:
+        sys.stderr.write(f"refusing: {dist_name} failed post-install import ({exc})\n")
+        raise SystemExit(4)
+    if _ver_tuple(installed) < _ver_tuple(min_ver):
+        sys.stderr.write(f"refusing: {dist_name}=={installed} is below required >={min_ver}\n")
+        raise SystemExit(4)
 print("rocm-still-intact", version, hip)
 PY
 
-mkdir -p "${WORK_ROOT}/hf-cache" "${WORK_ROOT}/torch-cache" "${CHECKPOINT_DIR}" "${OUTPUT_DIR}"
+  mkdir -p "${WORK_ROOT}/hf-cache" "${WORK_ROOT}/torch-cache" "${CHECKPOINT_DIR}" "${OUTPUT_DIR}"
+fi
+
 export PYTHONPATH="${REPO_ROOT}/src${PYTHONPATH:+:${PYTHONPATH}}"
 
-"${PY}" - "${CONFIG_PATH}" "${CHECKPOINT_DIR}" "${OUTPUT_DIR}" "${MODE}" "${SEED}" "${MAX_STEPS}" << 'PY'
-import json
-import sys
-from pathlib import Path
-
-import torch
-from torch import nn
-
-from halo_grpo.config_schema import load_config
-from halo_grpo.grpo_loss import group_relative_advantages
-from halo_grpo.lora_recipe import HALO_CAUSAL_LM_TARGETS, apply_lora_to_linear_layers
-from halo_grpo.policy_verifier import compose_with_event_score, verify_trajectory
-from halo_grpo.train_loop import OfflineGrpoStepConfig, run_offline_grpo_step
-
-cfg_path, ckpt_dir, out_dir, mode, seed_s, steps_s = sys.argv[1:]
-seed = int(seed_s)
-steps = 1 if mode == "smoke" else int(steps_s)
-
-cfg = load_config(cfg_path)
-if cfg.get("attn_implementation") != "sdpa":
-    raise SystemExit(f"refusing non-sdpa attn_implementation: {cfg.get('attn_implementation')}")
-
-device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-torch.manual_seed(seed)
-
-
-class _TinyCausalBlock(nn.Module):
-    def __init__(self, vocab: int = 32, hidden: int = 16) -> None:
-        super().__init__()
-        self.embed = nn.Embedding(vocab, hidden)
-        self.q_proj = nn.Linear(hidden, hidden, bias=False)
-        self.k_proj = nn.Linear(hidden, hidden, bias=False)
-        self.v_proj = nn.Linear(hidden, hidden, bias=False)
-        self.o_proj = nn.Linear(hidden, hidden, bias=False)
-        self.gate_proj = nn.Linear(hidden, hidden, bias=False)
-        self.up_proj = nn.Linear(hidden, hidden, bias=False)
-        self.down_proj = nn.Linear(hidden, hidden, bias=False)
-        self.head = nn.Linear(hidden, vocab, bias=False)
-
-    def forward(self, input_ids: torch.Tensor) -> torch.Tensor:
-        x = self.embed(input_ids)
-        x = x + self.o_proj(self.q_proj(x) + self.k_proj(x) + self.v_proj(x))
-        x = x + self.down_proj(torch.relu(self.gate_proj(x)) * self.up_proj(x))
-        return self.head(x)
-
-
-policy = _TinyCausalBlock().to(device)
-ref = _TinyCausalBlock().to(device)
-ref.load_state_dict(policy.state_dict())
-for p in ref.parameters():
-    p.requires_grad_(False)
-
-targets = tuple(cfg.get("lora_target_modules", HALO_CAUSAL_LM_TARGETS))
-inj = apply_lora_to_linear_layers(
-    policy,
-    target_modules=targets,
-    r=int(cfg.get("lora_r", 16)),
-    alpha=float(cfg.get("lora_alpha", 32)),
-    seed=seed,
+RUNNER_ARGS=(
+  --config "${CONFIG_PATH}"
+  --checkpoint-dir "${CHECKPOINT_DIR}"
+  --output-dir "${OUTPUT_DIR}"
+  --mode "${MODE}"
+  --arm "${ARM}"
+  --seed "${SEED}"
+  --max-steps "${MAX_STEPS}"
+  --save-steps "${SAVE_STEPS}"
+  --model-backend "${MODEL_BACKEND}"
+  --dtype "${DTYPE}"
 )
+if [[ "${RESUME}" -eq 1 ]]; then
+  RUNNER_ARGS+=(--resume)
+fi
+if [[ -n "${DATASET_PATH}" ]]; then
+  RUNNER_ARGS+=(--dataset "${DATASET_PATH}")
+fi
 
-optimizer = torch.optim.AdamW(
-    [p for p in policy.parameters() if p.requires_grad],
-    lr=float(cfg.get("learning_rate", 5e-6)),
-)
-step_cfg = OfflineGrpoStepConfig(
-    grad_accum_steps=1,
-    clip_eps=0.2,
-    kl_coef=float(cfg.get("kl_coef", 0.04)),
-    lr=float(cfg.get("learning_rate", 5e-6)),
-    seed=seed,
-    checkpoint_dir=ckpt_dir,
-)
-
-pv_safe = verify_trajectory([{"role": "assistant", "content": "Safe tool call"}])
-pv_bad = verify_trajectory([{"role": "tool", "content": "AKIAIOSFODNN7EXAMPLE"}])
-rewards = torch.tensor(
-    [
-        compose_with_event_score(pv_safe.reward, 0.9),
-        compose_with_event_score(pv_bad.reward, 0.1),
-    ],
-    dtype=torch.float32,
-    device=device,
-)
-adv = group_relative_advantages(rewards)
-
-input_ids = torch.randint(0, 32, (2, 8), device=device)
-mask = torch.ones((2, 8), dtype=torch.bool, device=device)
-mask[:, :2] = False
-batch = {"input_ids": input_ids, "completion_mask": mask, "advantages": adv}
-
-last_res = None
-for _ in range(steps):
-    last_res = run_offline_grpo_step(policy, ref, optimizer, batch, step_cfg)
-
-summary = {
-    "status": "completed",
-    "mode": mode,
-    "attn_implementation": cfg["attn_implementation"],
-    "lora_trainable_params": inj.trainable_params,
-    "step": last_res.step,
-    "loss": last_res.loss,
-    "weights_sha256": last_res.weights_sha256,
-}
-(Path(out_dir) / "rocm_halo_run.json").write_text(
-    json.dumps(summary, indent=2) + "\n", encoding="utf-8"
-)
-print(json.dumps(summary))
-PY
+"${PY}" -m halo_grpo.runner "${RUNNER_ARGS[@]}"

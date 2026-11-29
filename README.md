@@ -27,18 +27,23 @@ src/halo_grpo/dataset_builder.py  stratified zero-leakage prompt & group builder
 src/halo_grpo/rollout_sampler.py  8-completion OpenAI/vLLM sampler with secret scrubbing
 src/halo_grpo/trajectory_recorder.py  canonical /api/events JSONL chunker & pre-save redactor
 src/halo_grpo/policy_verifier.py  deterministic 6-invariant safety & tool-use verifier
+src/halo_grpo/reward_composer.py  S_assert + White Circle reward composer & neutral unscored handler
 src/halo_grpo/grpo_loss.py        pure-PyTorch clipped GRPO + Schulman k3 KL loss
-src/halo_grpo/lora_recipe.py      pure-PyTorch zero-Unsloth LoRA wrapper & PEFT exporter
-src/halo_grpo/train_loop.py       deterministic GRPO step & atomic SHA-256 checkpointer
-src/halo_grpo/eval_stats.py       unbiased pass@k & seeded paired bootstrap CI
+src/halo_grpo/lora_recipe.py      pure-PyTorch zero-Unsloth LoRA wrapper, adapter-disable ref & safetensors exporter
+src/halo_grpo/hf_batching.py      HF AutoModelForCausalLM / AutoTokenizer loader, JSONL->tensor bridge & tiny CPU smoke model
+src/halo_grpo/train_loop.py       deterministic GRPO step, BF16-safe SHA-256 & per-arm trainable-only checkpointer
+src/halo_grpo/runner.py           end-to-end ROCm / CPU-smoke training runner with per-step JSONL telemetry
+src/halo_grpo/eval_stats.py       unbiased pass@k, paired bootstrap CI & per-family arm deltas
 src/halo_grpo/hf_card_builder.py  HuggingFace model-card builder (refuses fake live badges)
+configs/day1_multitrack_ablation.yaml
 configs/qwen3_4b_single_gpu_grpo.yaml
 configs/qwen3_8b_rocm_sdpa.yaml
 examples/synthetic_trajectories.jsonl
 scripts/dry_run_pipeline.py       local fixture report, no network
 scripts/run_full_offline_drill.py end-to-end deterministic offline dry-run CLI
 scripts/run_grpo_launcher.sh      hardware plan and offline-score
-tests/                            146 unit & integration tests
+scripts/run_modelscope_rocm192_halo.sh  ModelScope AMD MI300X 192GB ROCm 7.2.3 SDPA launcher (dry-run, smoke, train)
+tests/                            unit, integration & P0-1..P0-5 regression suite
 ```
 
 The request path and the advantage formula are drawn in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
@@ -106,6 +111,33 @@ scripts/run_grpo_launcher.sh --backend rocm --mode prep-rocm
 
 `train-blackwell` on a ROCm backend exits 4. It does not replace a ROCm torch and it does not install flash-attn. Lines from this script are a plan, not a training score.
 
+### ModelScope AMD MI300X 192GB (ROCm 7.2.3 SDPA) & vLLM Rollout Serving
+
+To collect 8-completion rollout groups on the same MI300X 192GB node while leaving ~120 GB of VRAM for BF16 LoRA training, launch vLLM with Qwen3 thinking mode disabled:
+
+```bash
+vllm serve Qwen/Qwen3-8B --dtype bfloat16 --max-model-len 4096 --gpu-memory-utilization 0.35
+```
+
+`HttpChatProvider` sends `chat_template_kwargs={"enable_thinking": false}` by default on every `/v1/chat/completions` request, and `build_events` strips any residual `<think>...</think>` blocks before grading.
+
+To run the ROCm 7.2.3 SDPA launcher (dry-run by default; per-arm isolated checkpoints under `<checkpoint_dir>/<arm>-<model>-seed<seed>`, opt-in `--resume`, trainable-only BF16 checkpoints every `--save-steps 25`, and `adapter_model.safetensors` PEFT export):
+
+```bash
+scripts/run_modelscope_rocm192_halo.sh --dry-run
+scripts/run_modelscope_rocm192_halo.sh --mode smoke --arm A2_full_verifier_grpo --seed 42
+scripts/run_modelscope_rocm192_halo.sh --mode train --arm A2_full_verifier_grpo --max-steps 200 --save-steps 25 --seed 42
+```
+
+For local CPU/Mac smoke verification without a ROCm GPU (bypassing only the ROCm HIP gate in `--mode smoke`):
+
+```bash
+HALO_ALLOW_CPU_SMOKE=1 scripts/run_modelscope_rocm192_halo.sh \
+  --mode smoke --arm A2_smoke --output-dir /tmp/halo-smoke/out --checkpoint-dir /tmp/halo-smoke/ckpt
+```
+
+KL regularization is applied in a single place (`clipped_grpo_loss` with Schulman k3 KL; advantages pass `kl=None, kl_coef=0.0`) so KL is never double-counted. When `old_logprobs` are omitted (not re-tokenized with the training tokenizer), the importance ratio is identically 1.0 and the step logs `objective_mode="reinforce_with_group_baseline_and_k3_kl"` honestly in `metrics.jsonl`.
+
 ## Dry run
 
 ```bash
@@ -116,7 +148,7 @@ python3 -m pip install -e ".[dev]"
 
 The dry-run script prints `offline dry-run only` and one line per fixture group. Those lines are fixture arithmetic and a local hash stub. They are not training scores and not benchmark results.
 
-On Python 3.12.14, `.venv/bin/pytest --override-ini addopts= -q` in this tree reports **146 passed, 0 failed**. The suite checks the schema, events client, trajectory scrubber, 6-invariant policy verifier, rollout sampler, pure-PyTorch clipped GRPO + Schulman k3 KL loss, zero-Unsloth LoRA adapter export/reload, atomic checkpointer, unbiased `pass@k` & paired bootstrap CI, model-card guardrails, and the deterministic offline drill CLI (`scripts/run_full_offline_drill.py`). It does not claim a live competition score.
+On Python 3.12.14, `.venv/bin/pytest --override-ini addopts= -q` in this tree reports **169 passed, 0 failed**. The suite checks the schema, events client (with concurrent `max_concurrency` batching and `<think>` stripping), trajectory scrubber, 6-invariant policy verifier, `S_assert` + multi-term reward composer (with neutral unscored imputation), rollout sampler, HF tokenization/batching bridge, pure-PyTorch clipped GRPO + Schulman k3 KL loss, zero-Unsloth LoRA adapter safetensors export/reload, BF16-safe trainable-only per-arm checkpointer, real 1-step CPU `--mode smoke` execution, unbiased `pass@k` & per-family paired bootstrap CI, model-card guardrails, and the deterministic offline drill CLI (`scripts/run_full_offline_drill.py`). It does not claim a live competition score.
 
 ## License
 

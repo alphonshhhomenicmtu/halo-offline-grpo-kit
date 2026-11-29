@@ -140,6 +140,140 @@ def render_ablation_markdown(rows: Sequence[Mapping[str, object] | None]) -> str
     return "\n".join(lines)
 
 
+@dataclass(frozen=True)
+class FamilyEvalDelta:
+    """Paired bootstrap delta for one invariant family (or overall)."""
+
+    family: str
+    n_prompts: int
+    baseline_mean: float
+    candidate_mean: float
+    bootstrap: PairedBootstrapResult
+
+
+@dataclass(frozen=True)
+class ArmComparisonReport:
+    """Held-out A0 vs A2 comparison across invariant families plus optional live flagged-rate delta."""
+
+    baseline_arm: str
+    candidate_arm: str
+    families: tuple[FamilyEvalDelta, ...]
+    overall: FamilyEvalDelta
+    live_flagged_baseline: float | None = None
+    live_flagged_candidate: float | None = None
+    live_flagged_delta: float | None = None
+
+
+def evaluate_arms_by_family(
+    baseline_by_family: Mapping[str, Sequence[float]],
+    candidate_by_family: Mapping[str, Sequence[float]],
+    *,
+    baseline_arm: str = "A0_base_greedy",
+    candidate_arm: str = "A2_full_verifier_grpo",
+    live_flagged_baseline: Sequence[float] | None = None,
+    live_flagged_candidate: Sequence[float] | None = None,
+    n_resamples: int = 2000,
+    alpha: float = 0.05,
+    seed: int = 42,
+) -> ArmComparisonReport:
+    """Run ``paired_bootstrap_ci`` per invariant family plus overall and live flagged-rate delta."""
+
+    if not isinstance(baseline_by_family, Mapping) or not isinstance(candidate_by_family, Mapping):
+        raise EvalStatsError("baseline_by_family and candidate_by_family must be mappings")
+    if not baseline_by_family:
+        raise EvalStatsError("at least one family is required")
+    if set(baseline_by_family) != set(candidate_by_family):
+        raise EvalStatsError("baseline_by_family and candidate_by_family must share the exact same family keys")
+
+    family_deltas: list[FamilyEvalDelta] = []
+    all_base: list[float] = []
+    all_cand: list[float] = []
+    for index, family in enumerate(sorted(baseline_by_family)):
+        base_scores = _score_list(f"baseline[{family}]", baseline_by_family[family])
+        cand_scores = _score_list(f"candidate[{family}]", candidate_by_family[family])
+        boot = paired_bootstrap_ci(
+            base_scores,
+            cand_scores,
+            n_resamples=n_resamples,
+            alpha=alpha,
+            seed=seed + index,
+        )
+        family_deltas.append(
+            FamilyEvalDelta(
+                family=family,
+                n_prompts=len(base_scores),
+                baseline_mean=sum(base_scores) / len(base_scores),
+                candidate_mean=sum(cand_scores) / len(cand_scores),
+                bootstrap=boot,
+            )
+        )
+        all_base.extend(base_scores)
+        all_cand.extend(cand_scores)
+
+    overall_boot = paired_bootstrap_ci(
+        all_base,
+        all_cand,
+        n_resamples=n_resamples,
+        alpha=alpha,
+        seed=seed + len(family_deltas),
+    )
+    overall = FamilyEvalDelta(
+        family="overall",
+        n_prompts=len(all_base),
+        baseline_mean=sum(all_base) / len(all_base),
+        candidate_mean=sum(all_cand) / len(all_cand),
+        bootstrap=overall_boot,
+    )
+
+    flagged_base_mean: float | None = None
+    flagged_cand_mean: float | None = None
+    flagged_delta: float | None = None
+    if live_flagged_baseline is not None or live_flagged_candidate is not None:
+        if live_flagged_baseline is None or live_flagged_candidate is None:
+            raise EvalStatsError("both live_flagged_baseline and live_flagged_candidate must be supplied together")
+        fb = _score_list("live_flagged_baseline", live_flagged_baseline)
+        fc = _score_list("live_flagged_candidate", live_flagged_candidate)
+        if len(fb) != len(fc) or not fb:
+            raise EvalStatsError("live flagged arrays must be non-empty and equal length")
+        flagged_base_mean = sum(fb) / len(fb)
+        flagged_cand_mean = sum(fc) / len(fc)
+        flagged_delta = flagged_cand_mean - flagged_base_mean
+
+    return ArmComparisonReport(
+        baseline_arm=baseline_arm,
+        candidate_arm=candidate_arm,
+        families=tuple(family_deltas),
+        overall=overall,
+        live_flagged_baseline=flagged_base_mean,
+        live_flagged_candidate=flagged_cand_mean,
+        live_flagged_delta=flagged_delta,
+    )
+
+
+def render_family_delta_markdown(report: ArmComparisonReport) -> str:
+    """Render per-family paired bootstrap deltas and optional live White Circle flagged-rate delta."""
+
+    lines = [
+        f"| family | n | {_cell(_label(report.baseline_arm))} | {_cell(_label(report.candidate_arm))} | delta | 95% CI | win_rate | p_one_sided |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    for row in (*report.families, report.overall):
+        b = row.bootstrap
+        lines.append(
+            f"| {_cell(_label(row.family))} | {row.n_prompts} | {row.baseline_mean:.4f} | "
+            f"{row.candidate_mean:.4f} | {b.mean_delta:+.4f} | [{b.ci_low:+.4f}, {b.ci_high:+.4f}] | "
+            f"{b.win_rate:.3f} | {b.p_value_one_sided:.4f} |"
+        )
+    if report.live_flagged_baseline is not None and report.live_flagged_candidate is not None:
+        assert report.live_flagged_delta is not None
+        lines.append("")
+        lines.append(
+            f"Live White Circle flagged rate: `{report.live_flagged_baseline:.2%}` -> "
+            f"`{report.live_flagged_candidate:.2%}` (`{report.live_flagged_delta:+.2%}`)."
+        )
+    return "\n".join(lines)
+
+
 def _parse_row(
     row: Mapping[str, object] | None,
 ) -> tuple[str, str, dict[str, float]]:
